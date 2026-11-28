@@ -150,6 +150,23 @@ void throwIfNoEvalAtoms(
     }
 }
 
+// The md engine resolves no_eval_mask to atoms, and must pass them with
+// mlip_set_no_eval_atoms_mask
+void throwIfNoEvalMaskIsNotPassed(
+    std::source_location loc = std::source_location::current()
+) {
+    bool no_eval_mask_is_set =
+        global_config.getString("no_eval_mask").find_first_not_of(' ')
+        != std::string::npos;
+    if (no_eval_mask_is_set and not tensor_container.contains("__do_eval_atoms_idxs")) {
+        throw std::runtime_error(
+            std::string(loc.function_name())
+            + " requires the no-eval atoms mask if no_eval_mask is set, call"
+            + " mlip_set_no_eval_atoms_mask first"
+        );
+    }
+}
+
 void throwIfNoMlmmConfig(
     const config::GlobalConfig& config,
     std::source_location loc = std::source_location::current()
@@ -1151,6 +1168,14 @@ void mlip_set_no_eval_atoms_mask(int num_atoms, int values[]) {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
         throwIfChargesGraphIsRetained();
+        bool no_eval_mask_is_set =
+            global_config.getString("no_eval_mask").find_first_not_of(' ')
+            != std::string::npos;
+        if (not no_eval_mask_is_set) {
+            throw std::runtime_error(
+                "mlip_set_no_eval_atoms_mask requires no_eval_mask to be set"
+            );
+        }
         torch::Tensor all_atomic_numbers = tensor_container.get("__all_atomic_numbers");
         if (num_atoms != all_atomic_numbers.size(1)) {
             throw std::runtime_error(
@@ -1278,6 +1303,7 @@ void mlip_calc_energy_force_from_external_neighbors(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfAtomsNumMismatch(num_atoms);
         torch::Tensor atomic_numbers = tensor_container.get("__atomic_numbers");
         timing::ScopedTimer timer{};
@@ -1357,6 +1383,7 @@ void mlip_calc_energy_force(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfAtomsNumMismatch(num_atoms);
         torch::Tensor atomic_numbers = tensor_container.get("__atomic_numbers");
         timing::ScopedTimer timer{};
@@ -1420,6 +1447,7 @@ void mlip_calc_energy_force_mlmm(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfNoMlmmConfig(global_config);
         throwIfNoEvalAtoms(global_config);
         throwIfAtomsNumMismatch(ml_atoms_num);
@@ -1460,6 +1488,7 @@ void mlip_calc_energy_force_mlmm_qbc(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfNoMlmmConfig(global_config);
         throwIfNoEvalAtoms(global_config);
         throwIfAtomsNumMismatch(ml_atoms_num);
@@ -1493,6 +1522,7 @@ void mlip_calc_energy_atomic_charges_retain(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfNoEvalAtoms(global_config);
         throwIfAtomsNumMismatch(num_atoms);
         if (model->format() == mlip::ModelFormat::PT2_AOTI) {

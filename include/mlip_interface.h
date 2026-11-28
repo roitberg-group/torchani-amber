@@ -70,8 +70,10 @@ void mlip_set_atomic_numbers(
 
 // Exclude the atoms with value 1 from the evaluation: they feel no forces, and don't
 // contribute to the energy. values has one 0 or 1 per atom passed to
-// mlip_set_atomic_numbers. Exits if any value is not 0 or 1, or if num_atoms doesn't
-// match.
+// mlip_set_atomic_numbers. Required if and only if no_eval_mask is set: exits if it
+// is not set, and the mlip_calc_* functions exit if it is set and this was not
+// called. The mask may exclude no atoms. Exits if any value is not 0 or 1, or if
+// num_atoms doesn't match.
 // Not supported by the ML/MM functions. In Fortran, num_atoms is size(values)
 void mlip_set_no_eval_atoms_mask(
     int num_atoms,

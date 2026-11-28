@@ -394,6 +394,11 @@ auto defaultMlipConfig() -> ConfigDict {
         {"torch_num_threads", {1L, NamelistType::INT}},
         {"use_cuda_device", {BUILT_WITH_CUDA, NamelistType::BOOL}},
         {"use_double_precision", {true, NamelistType::BOOL}},
+        // NOTE: use_external_neighborlist is forwarded to the MD engine, which decides
+        // what to do with it, nothing is enforced on the interface side. the intended
+        // effect is for the MD engine to call the *from_external_neighbors function if
+        // it supports it, feeding the interface its own neighborlist it is not
+        // supported for mlmm
         {"use_external_neighborlist", {false, NamelistType::BOOL}},
         {"use_external_nonbond", {false, NamelistType::BOOL}},
         {"use_cuaev", {true, NamelistType::BOOL}},

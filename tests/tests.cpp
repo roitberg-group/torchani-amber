@@ -1274,7 +1274,10 @@ TEST_CASE("No-eval atoms mask", "[no_eval]") {
 
     double forces[all_size][3];
     double energy;
-    mlip_initialize(config_path.c_str(), "mlip", "none");
+    std::string mask_config_path = writeMlipConfig(
+        "ani1x", 0, true, false, false, 0, "  no_eval_mask = ':2',\n"
+    );
+    mlip_initialize(mask_config_path.c_str(), "mlip", "none");
     mlip_set_atomic_numbers(all_size, all_atomic_numbers, false);
     mlip_set_no_eval_atoms_mask(all_size, no_eval_atoms_mask);
     mlip_calc_energy_force(all_size, all_coords, cell, false, forces, &energy);
@@ -1345,7 +1348,13 @@ TEST_CASE("Molecule idxs with use_external_nonbond", "[molecule_idxs]") {
     CHECK(std::abs(waters_energy - expect_energy) > 1e-4);
 
     config_path = writeMlipConfig(
-        "ani1x", 0, true, false, false, 0, "  use_external_nonbond = T,\n"
+        "ani1x",
+        0,
+        true,
+        false,
+        false,
+        0,
+        "  use_external_nonbond = T,\n  no_eval_mask = ':3',\n"
     );
     // The molecule idxs can be set before or after the no-eval atoms mask
     for (bool set_mask_first : {true, false}) {
