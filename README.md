@@ -421,9 +421,11 @@ documentation for more info.
 AOTI-compilable, are run by an embedded Python interpreter. This requires
 building with `-DTORCHANI_SUPPORT_PYTHON_MODELS=ON` (default `OFF`), which in turn
 requires `TORCHANI_LINK_TO_PYTORCH_LIBS=ON`, since libtorchani then links to
-`libpython` and to the PyTorch wheel's `libtorch_python`. Amber must run with the same
-Python environment (e.g. the conda env) that was used to build. A Python model is a
-directory, passed as `model_type`:
+`libpython` and to the `libtorch_python`, and the interpreter loads `torch` on model
+initialization. Mismatches in the loaded `torch` by the interpreter could lead to
+runtime failures otherwise. Amber must run with the same Python environment (e.g. the
+conda env) that was used to build. A Python model is a directory, passed as
+`model_type`:
 
 ```
 my-model/
