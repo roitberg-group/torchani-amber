@@ -106,6 +106,19 @@ functions:
       - {name: num_atoms, dtype: int}
       - {name: values, dtype: int, shape: [num_atoms]}
 
+  - name: mlip_set_molecule_idxs
+    fortran_wrapper: manual
+    comment: |
+      Set the index of the molecule of each atom passed to mlip_set_atomic_numbers.
+      Required if use_external_nonbond, in which case only intra-molecular interactions
+      are calculated, and the mlip_calc_* functions exit if it is not set. Exits if
+      use_external_nonbond is false, if num_atoms doesn't match, or if called more than
+      once after each mlip_initialize. Can be called before or after
+      mlip_set_no_eval_atoms_mask. In Fortran, num_atoms is size(values)
+    args:
+      - {name: num_atoms, dtype: int}
+      - {name: values, dtype: int, shape: [num_atoms]}
+
   - name: mlip_update_md_step
     comment: |
       Set the current MD step. The outputs requested by the write_* options are written
@@ -134,8 +147,6 @@ functions:
       - {name: coords, dtype: double, shape: [num_atoms, 3]}
       - {name: cell, dtype: double, shape: [3, 3]}
       - {name: use_pbc, dtype: bool}
-      - {name: molecule_idxs, dtype: int, shape: [num_atoms]}
-      - {name: calc_only_bonded, dtype: bool}
       - {name: out_forces, dtype: double, shape: [num_atoms, 3], intent: out}
       - {name: out_pot_energy, dtype: double, intent: out}
 
@@ -151,8 +162,6 @@ functions:
       - {name: coords, dtype: double, shape: [num_atoms, 3]}
       - {name: neighborlist, dtype: int, shape: [2, num_neighbors]}
       - {name: shifts, dtype: double, shape: [num_neighbors, 3]}
-      - {name: molecule_idxs, dtype: int, shape: [num_atoms]}
-      - {name: calc_only_bonded, dtype: bool}
       - {name: out_forces, dtype: double, shape: [num_atoms, 3], intent: out}
       - {name: out_pot_energy, dtype: double, intent: out}
 

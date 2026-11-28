@@ -78,6 +78,17 @@ void mlip_set_no_eval_atoms_mask(
     int values[]  // Shape (num_atoms,)
 );
 
+// Set the index of the molecule of each atom passed to mlip_set_atomic_numbers.
+// Required if use_external_nonbond, in which case only intra-molecular interactions
+// are calculated, and the mlip_calc_* functions exit if it is not set. Exits if
+// use_external_nonbond is false, if num_atoms doesn't match, or if called more than
+// once after each mlip_initialize. Can be called before or after
+// mlip_set_no_eval_atoms_mask. In Fortran, num_atoms is size(values)
+void mlip_set_molecule_idxs(
+    int num_atoms,
+    int values[]  // Shape (num_atoms,)
+);
+
 // Set the current MD step. The outputs requested by the write_* options are written
 // only at steps that are multiples of write_interval, once per step. Can be called
 // before mlip_initialize
@@ -101,8 +112,6 @@ void mlip_calc_energy_force(
     double coords[][3],  // Shape (num_atoms, 3)
     double cell[][3],  // Shape (3, 3)
     bool use_pbc,
-    int molecule_idxs[],  // Shape (num_atoms,)
-    bool calc_only_bonded,
     /* outputs */
     double out_forces[][3],  // Shape (num_atoms, 3)
     double* out_pot_energy
@@ -117,8 +126,6 @@ void mlip_calc_energy_force_from_external_neighbors(
     double coords[][3],  // Shape (num_atoms, 3)
     int* neighborlist,  // Shape (2, num_neighbors)
     double shifts[][3],  // Shape (num_neighbors, 3)
-    int molecule_idxs[],  // Shape (num_atoms,)
-    bool calc_only_bonded,
     /* outputs */
     double out_forces[][3],  // Shape (num_atoms, 3)
     double* out_pot_energy

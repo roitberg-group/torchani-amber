@@ -507,12 +507,9 @@ TEST_CASE("Python model through the C API", "[python_models]") {
     mlip_set_atomic_numbers(2, atomic_numbers, false);
     double coords[][3] = {{0.1, 0.2, 0.3}, {1.0, -1.0, 0.5}};
     double cell[][3] = {{10., 0., 0.}, {0., 10., 0.}, {0., 0., 10.}};
-    int molecule_idxs[] = {1, 1};
     double forces[2][3];
     double pot_energy = 0.0;
-    mlip_calc_energy_force(
-        2, coords, cell, false, molecule_idxs, false, forces, &pot_energy
-    );
+    mlip_calc_energy_force(2, coords, cell, false, forces, &pot_energy);
     double squared_norm = 0.01 + 0.04 + 0.09 + 1.0 + 1.0 + 0.25;
     CHECK_THAT(
         pot_energy,

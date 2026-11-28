@@ -135,7 +135,6 @@ static std::string file_directory =
 
 TEST_CASE("C bindings") {
     double coords[][3] = {{3.0, 3.0, 4.0}, {1.0, 2.0, 1.0}};
-    int molecule_idxs_buf[] = {1, 1};
     int atomic_numbers[] = {1, 6};
     int no_eval_atoms[] = {0, 0};
     int size = 2;
@@ -228,16 +227,7 @@ TEST_CASE("C bindings") {
                 infile >> test_values[j];
             }
             for (long j = 0; j != 10; ++j) {
-                mlip_calc_energy_force(
-                    size,
-                    coords,
-                    cell,
-                    true,
-                    molecule_idxs_buf,
-                    false,
-                    forces,
-                    &pot_energy
-                );
+                mlip_calc_energy_force(size, coords, cell, true, forces, &pot_energy);
                 FLOAT_EQ(pot_energy, test_values[0], use_double);
                 FLOAT_EQ(forces[0][0], test_values[1], use_double);
                 FLOAT_EQ(forces[0][1], test_values[2], use_double);
@@ -329,8 +319,6 @@ TEST_CASE("C bindings") {
                     coords,
                     /* cell= */ nullptr,
                     /* use_pbc= */ false,
-                    /* molecule_idxs= */ nullptr,
-                    /* calc_only_bonded= */ false,
                     forces,
                     &pot_energy
                 );
@@ -534,7 +522,6 @@ struct EntryPoint {
     int use_cuaev;
     std::string device_suffix;
     double coords[ENTRY_POINT_SIZE][3] = {{3.0, 3.0, 4.0}, {1.0, 2.0, 1.0}};
-    int molecule_idxs[ENTRY_POINT_SIZE] = {1, 1};
     int atomic_numbers[ENTRY_POINT_SIZE] = {1, 6};
 
     auto description() const -> std::string {
@@ -653,8 +640,6 @@ TEST_CASE("C bindings energy and forces from external neighbors", "[c_bindings]"
         entry.coords,
         &neighborlist[0][0],
         shifts,
-        entry.molecule_idxs,
-        false,
         forces,
         &pot_energy
     );
@@ -732,14 +717,7 @@ TEST_CASE("C bindings energy, forces and atomic charges", "[c_bindings]") {
     double atomic_charges[ENTRY_POINT_SIZE];
     double cell[3][3] = {{10., 0., 0.}, {0., 10., 0.}, {0., 0., 10.}};
     mlip_calc_energy_force(
-        ENTRY_POINT_SIZE,
-        entry.coords,
-        cell,
-        false,
-        entry.molecule_idxs,
-        false,
-        forces,
-        &pot_energy
+        ENTRY_POINT_SIZE, entry.coords, cell, false, forces, &pot_energy
     );
     int charges_dims[1] = {ENTRY_POINT_SIZE};
     mlip_fetch_result("atomic_charges", atomic_charges, charges_dims, 1);
@@ -1096,16 +1074,8 @@ TEST_CASE("Charges for md engine electrostatics") {
         mlip_set_atomic_numbers(size, atomic_numbers, false);
         double charges[size], energy;
         double ref_forces[size][3], ref_charges[size], ref_energy;
-        int molecule_idxs[size] = {0, 0, 0};
         mlip_calc_energy_force(
-            size,
-            coords,
-            dummy_cell,
-            false,
-            molecule_idxs,
-            false,
-            ref_forces,
-            &ref_energy
+            size, coords, dummy_cell, false, ref_forces, &ref_energy
         );
         int charges_dims[1] = {size};
         mlip_fetch_result("atomic_charges", ref_charges, charges_dims, 1);
@@ -1197,7 +1167,6 @@ TEST_CASE("Charges for md engine electrostatics") {
         };
         int atomic_numbers[size] = {7, 1, 1, 1, 1};
         int no_eval_atoms[size] = {0, 0, 0, 0, 0};
-        int molecule_idxs[size] = {0, 0, 0, 0, 0};
         mlip_initialize(
             writeMlipConfig(
                 "aimnet2-wb97m-nocut",
@@ -1216,14 +1185,7 @@ TEST_CASE("Charges for md engine electrostatics") {
         double charges[size], energy;
         double ref_forces[size][3], ref_energy;
         mlip_calc_energy_force(
-            size,
-            coords,
-            dummy_cell,
-            false,
-            molecule_idxs,
-            false,
-            ref_forces,
-            &ref_energy
+            size, coords, dummy_cell, false, ref_forces, &ref_energy
         );
         mlip_calc_energy_atomic_charges_retain(size, coords, charges, &energy);
         FLOAT_EQ(energy, ref_energy, false);
@@ -1297,7 +1259,6 @@ TEST_CASE("No-eval atoms mask", "[no_eval]") {
         {20.63, -0.63, -0.63},
     };
     int all_atomic_numbers[all_size] = {8, 1, 1, 6, 1, 1, 1, 1};
-    int all_molecule_idxs[all_size] = {0, 0, 0, 1, 1, 1, 1, 1};
     int no_eval_atoms_mask[all_size] = {0, 0, 0, 1, 1, 1, 1, 1};
     double cell[3][3] = {{50., 0., 0.}, {0., 50., 0.}, {0., 0., 50.}};
     std::string config_path = writeMlipConfig("ani1x", 0, true, false, false);
@@ -1308,14 +1269,7 @@ TEST_CASE("No-eval atoms mask", "[no_eval]") {
     mlip_initialize(config_path.c_str(), "mlip", "none");
     mlip_set_atomic_numbers(water_size, all_atomic_numbers, false);
     mlip_calc_energy_force(
-        water_size,
-        all_coords,
-        cell,
-        false,
-        all_molecule_idxs,
-        false,
-        water_forces,
-        &water_energy
+        water_size, all_coords, cell, false, water_forces, &water_energy
     );
 
     double forces[all_size][3];
@@ -1323,9 +1277,7 @@ TEST_CASE("No-eval atoms mask", "[no_eval]") {
     mlip_initialize(config_path.c_str(), "mlip", "none");
     mlip_set_atomic_numbers(all_size, all_atomic_numbers, false);
     mlip_set_no_eval_atoms_mask(all_size, no_eval_atoms_mask);
-    mlip_calc_energy_force(
-        all_size, all_coords, cell, false, all_molecule_idxs, false, forces, &energy
-    );
+    mlip_calc_energy_force(all_size, all_coords, cell, false, forces, &energy);
     CHECK_THAT(energy, Catch::Matchers::WithinAbs(water_energy, 1e-10));
     for (int atom = 0; atom != all_size; ++atom) {
         for (int c = 0; c != 3; ++c) {
@@ -1342,10 +1294,80 @@ TEST_CASE("No-eval atoms mask", "[no_eval]") {
     // An all-zeros mask evaluates all atoms again
     int all_zeros_mask[all_size] = {0, 0, 0, 0, 0, 0, 0, 0};
     mlip_set_no_eval_atoms_mask(all_size, all_zeros_mask);
-    mlip_calc_energy_force(
-        all_size, all_coords, cell, false, all_molecule_idxs, false, forces, &energy
-    );
+    mlip_calc_energy_force(all_size, all_coords, cell, false, forces, &energy);
     CHECK(std::abs(energy - water_energy) > 1.0);
+}
+
+TEST_CASE("Molecule idxs with use_external_nonbond", "[molecule_idxs]") {
+    // Two water molecules close to each other, and a methane molecule far from them
+    const int all_size = 11;
+    double all_coords[all_size][3] = {
+        {0.0, 0.0, 0.1},
+        {0.0, 0.76, -0.47},
+        {0.05, -0.74, -0.5},
+        {2.8, 0.1, 0.0},
+        {3.3, 0.8, 0.4},
+        {3.3, -0.7, 0.2},
+        {20.0, 0.0, 0.0},
+        {20.63, 0.63, 0.63},
+        {19.37, -0.63, 0.63},
+        {19.37, 0.63, -0.63},
+        {20.63, -0.63, -0.63},
+    };
+    int all_atomic_numbers[all_size] = {8, 1, 1, 8, 1, 1, 6, 1, 1, 1, 1};
+    int molecule_idxs[all_size] = {0, 0, 0, 1, 1, 1, 2, 2, 2, 2, 2};
+    int no_eval_atoms_mask[all_size] = {0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1};
+    double cell[3][3] = {{50., 0., 0.}, {0., 50., 0.}, {0., 0., 50.}};
+    const int water_size = 3;
+    double forces[all_size][3];
+
+    std::string config_path = writeMlipConfig("ani1x", 0, true, false, false);
+    mlip_initialize(config_path.c_str(), "mlip", "none");
+    double first_water_energy;
+    mlip_set_atomic_numbers(water_size, all_atomic_numbers, false);
+    mlip_calc_energy_force(
+        water_size, all_coords, cell, false, forces, &first_water_energy
+    );
+    mlip_initialize(config_path.c_str(), "mlip", "none");
+    double second_water_energy;
+    mlip_set_atomic_numbers(water_size, &all_atomic_numbers[water_size], false);
+    mlip_calc_energy_force(
+        water_size, &all_coords[water_size], cell, false, forces, &second_water_energy
+    );
+    mlip_initialize(config_path.c_str(), "mlip", "none");
+    double waters_energy;
+    mlip_set_atomic_numbers(2 * water_size, all_atomic_numbers, false);
+    mlip_calc_energy_force(
+        2 * water_size, all_coords, cell, false, forces, &waters_energy
+    );
+    double expect_energy = first_water_energy + second_water_energy;
+    // The waters interact if all pairs are calculated
+    CHECK(std::abs(waters_energy - expect_energy) > 1e-4);
+
+    config_path = writeMlipConfig(
+        "ani1x", 0, true, false, false, 0, "  use_external_nonbond = T,\n"
+    );
+    // The molecule idxs can be set before or after the no-eval atoms mask
+    for (bool set_mask_first : {true, false}) {
+        INFO("set_mask_first: " << set_mask_first);
+        mlip_initialize(config_path.c_str(), "mlip", "none");
+        mlip_set_atomic_numbers(all_size, all_atomic_numbers, false);
+        if (set_mask_first) {
+            mlip_set_no_eval_atoms_mask(all_size, no_eval_atoms_mask);
+        }
+        mlip_set_molecule_idxs(all_size, molecule_idxs);
+        if (not set_mask_first) {
+            mlip_set_no_eval_atoms_mask(all_size, no_eval_atoms_mask);
+        }
+        double energy;
+        mlip_calc_energy_force(all_size, all_coords, cell, false, forces, &energy);
+        CHECK_THAT(energy, WithinAbs(expect_energy, 1e-10));
+        for (int atom = 2 * water_size; atom != all_size; ++atom) {
+            for (int c = 0; c != 3; ++c) {
+                CHECK(forces[atom][c] == 0.0);
+            }
+        }
+    }
 }
 
 TEST_CASE("Set ML charge and spin multiplicity", "[config]") {
@@ -1392,7 +1414,6 @@ TEST_CASE("Output files", "[io]") {
     int atomic_numbers[size] = {1, 6};
     double coords[size][3] = {{3.0, 3.0, 4.0}, {1.0, 2.0, 1.0}};
     double cell[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
-    int molecule_idxs[size] = {0, 0};
     double forces[size][3];
     double energy;
     std::filesystem::path output_dir =
@@ -1418,15 +1439,11 @@ TEST_CASE("Output files", "[io]") {
     // Outputs are written at steps 2 and 4
     for (int step = 1; step != 6; ++step) {
         mlip_update_md_step(step);
-        mlip_calc_energy_force(
-            size, coords, cell, false, molecule_idxs, false, forces, &energy
-        );
+        mlip_calc_energy_force(size, coords, cell, false, forces, &energy);
     }
     // Outputs are written only once per step
     mlip_update_md_step(4);
-    mlip_calc_energy_force(
-        size, coords, cell, false, molecule_idxs, false, forces, &energy
-    );
+    mlip_calc_energy_force(size, coords, cell, false, forces, &energy);
     auto read_lines = [](const std::filesystem::path& path) {
         std::ifstream file(path);
         std::vector<std::string> lines;
@@ -1530,7 +1547,6 @@ TEST_CASE("Atomic volumes output files", "[io]") {
     int atomic_numbers[size] = {1, 6};
     double coords[size][3] = {{3.0, 3.0, 4.0}, {1.0, 2.0, 1.0}};
     double cell[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
-    int molecule_idxs[size] = {0, 0};
     double mm_coords[1][3] = {{6.0, 6.0, 6.0}};
     double mm_atomic_charges[1] = {0.5};
     double forces[size][3];
@@ -1567,9 +1583,7 @@ TEST_CASE("Atomic volumes output files", "[io]") {
     );
     mlip_set_atomic_numbers(size, atomic_numbers, false);
     mlip_update_md_step(1);
-    mlip_calc_energy_force(
-        size, coords, cell, false, molecule_idxs, false, forces, &energy
-    );
+    mlip_calc_energy_force(size, coords, cell, false, forces, &energy);
     mlip_fetch_result("atomic_volumes", atomic_volumes, volumes_dims, 1);
     // One frame of: one line per atom, and an empty line
     std::vector<std::string> lines = read_lines(output_dir / "atomic_volumes.mlip.dat");

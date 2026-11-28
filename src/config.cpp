@@ -940,6 +940,11 @@ auto GlobalConfig::validateConfig(
             "use_external_neighborlist is not supported for ML/MM simulations"
         );
     }
+    if (mlip_config.getBool("use_external_nonbond")) {
+        throw config_validation_error(
+            "use_external_nonbond is not supported for ML/MM simulations"
+        );
+    }
     if (use_hybrid_mlqm && use_qm_coupling) {
         throw config_validation_error(
             "use_hybrid_mlqm and use_qm_coupling can't be used together"

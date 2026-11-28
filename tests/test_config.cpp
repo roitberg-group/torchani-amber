@@ -182,6 +182,13 @@ TEST_CASE("GlobalConfig from namelist file errors", "[config]") {
         GlobalConfig::fromNamelistFile(path.string(), "mlmm", "sander"),
         config::config_validation_error
     );
+    writeTmpFile(
+        "torchani_test_config_errors.in", "&mlmm use_external_nonbond = T /\n"
+    );
+    CHECK_THROWS_WITH(
+        GlobalConfig::fromNamelistFile(path.string(), "mlmm", "sander"),
+        "use_external_nonbond is not supported for ML/MM simulations"
+    );
     std::filesystem::remove(path);
 }
 

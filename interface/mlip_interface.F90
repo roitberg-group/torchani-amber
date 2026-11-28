@@ -12,6 +12,7 @@ public :: &
     mlip_is_init, &
     mlip_set_atomic_numbers, &
     mlip_set_no_eval_atoms_mask, &
+    mlip_set_molecule_idxs, &
     mlip_update_md_step, &
     mlip_set_ml_charge_and_spin_mult, &
     mlip_calc_energy_force, &
@@ -139,6 +140,21 @@ subroutine internal_set_no_eval_atoms_mask( &
     integer(c_int), intent(in) :: values(*)
 endsubroutine
 
+! Set the index of the molecule of each atom passed to mlip_set_atomic_numbers.
+! Required if use_external_nonbond, in which case only intra-molecular interactions
+! are calculated, and the mlip_calc_* functions exit if it is not set. Exits if
+! use_external_nonbond is false, if num_atoms doesn't match, or if called more than
+! once after each mlip_initialize. Can be called before or after
+! mlip_set_no_eval_atoms_mask. In Fortran, num_atoms is size(values)
+subroutine internal_set_molecule_idxs( &
+    num_atoms, &
+    values &
+) bind(c, name="mlip_set_molecule_idxs")
+    use, intrinsic :: iso_c_binding
+    integer(c_int), value, intent(in) :: num_atoms
+    integer(c_int), intent(in) :: values(*)
+endsubroutine
+
 ! Set the current MD step. The outputs requested by the write_* options are written
 ! only at steps that are multiples of write_interval, once per step. Can be called
 ! before mlip_initialize
@@ -169,8 +185,6 @@ subroutine internal_calc_energy_force( &
     coords, &
     cell, &
     use_pbc, &
-    molecule_idxs, &
-    calc_only_bonded, &
     out_forces, &
     out_pot_energy &
 ) bind(c, name="mlip_calc_energy_force")
@@ -179,8 +193,6 @@ subroutine internal_calc_energy_force( &
     real(c_double), intent(in) :: coords(*)
     real(c_double), intent(in) :: cell(*)
     logical(c_bool), value, intent(in) :: use_pbc
-    integer(c_int), intent(in) :: molecule_idxs(*)
-    logical(c_bool), value, intent(in) :: calc_only_bonded
     ! Outputs
     real(c_double), intent(out) :: out_forces(*)
     real(c_double), intent(out) :: out_pot_energy
@@ -195,8 +207,6 @@ subroutine internal_calc_energy_force_from_external_neighbors( &
     coords, &
     neighborlist, &
     shifts, &
-    molecule_idxs, &
-    calc_only_bonded, &
     out_forces, &
     out_pot_energy &
 ) bind(c, name="mlip_calc_energy_force_from_external_neighbors")
@@ -206,8 +216,6 @@ subroutine internal_calc_energy_force_from_external_neighbors( &
     real(c_double), intent(in) :: coords(*)
     integer(c_int), intent(in) :: neighborlist(*)
     real(c_double), intent(in) :: shifts(*)
-    integer(c_int), intent(in) :: molecule_idxs(*)
-    logical(c_bool), value, intent(in) :: calc_only_bonded
     ! Outputs
     real(c_double), intent(out) :: out_forces(*)
     real(c_double), intent(out) :: out_pot_energy
@@ -641,19 +649,14 @@ subroutine mlip_write_line_to_unit(unit, line, line_len) bind(c)
     write(unit, '(*(a))') line
 endsubroutine
 
-! PBC are used only if cell is present. molecule_idxs and calc_only_bonded must be both
-! present or both absent, if absent calc_only_bonded is false
+! PBC are used only if cell is present
 subroutine mlip_calc_energy_force( &
     coords, &
-    molecule_idxs, &
-    calc_only_bonded, &
     out_forces, &
     out_pot_energy, &
     cell &
 )
     real(c_double), contiguous, intent(in) :: coords(:, :)  ! Shape (3, atoms)
-    integer(c_int), optional, contiguous, intent(in) :: molecule_idxs(:)  ! Shape (atoms,)
-    logical, optional, intent(in) :: calc_only_bonded
     ! Outputs
     real(c_double), contiguous, intent(out) :: out_forces(:, :)  ! Shape (3, atoms)
     real(c_double), intent(out) :: out_pot_energy
@@ -665,16 +668,9 @@ subroutine mlip_calc_energy_force( &
     if (any(shape(out_forces) /= shape(coords))) then
         call exit_with_error("mlip_calc_energy_force: out_forces and coords shapes differ")
     endif
-    if (present(molecule_idxs)) then
-        if (size(molecule_idxs) /= size(coords, 2)) then
-            call exit_with_error("mlip_calc_energy_force: molecule_idxs and coords sizes differ")
-        endif
-    endif
     call mlip_calc_energy_force_assumed_size( &
         size(coords, 2), &
         coords, &
-        molecule_idxs, &
-        calc_only_bonded, &
         out_forces, &
         out_pot_energy, &
         cell &
@@ -685,36 +681,18 @@ endsubroutine
 subroutine mlip_calc_energy_force_assumed_size( &
     num_atoms, &
     coords, &
-    molecule_idxs, &
-    calc_only_bonded, &
     out_forces, &
     out_pot_energy, &
     cell &
 )
     integer(c_int), intent(in) :: num_atoms
     real(c_double), intent(in) :: coords(*)
-    integer(c_int), optional, intent(in) :: molecule_idxs(*)
-    logical, optional, intent(in) :: calc_only_bonded
     ! Outputs
     real(c_double), intent(out) :: out_forces(*)
     real(c_double), intent(out) :: out_pot_energy
     real(c_double), optional, intent(in) :: cell(3, 3)
 
     real(c_double) :: pbc_cell(3, 3)
-    integer(c_int) :: used_molecule_idxs(num_atoms)
-    logical :: do_calc_only_bonded
-    if (present(molecule_idxs) .neqv. present(calc_only_bonded)) then
-        call exit_with_error( &
-            "mlip_calc_energy_force: molecule_idxs and calc_only_bonded must be both" &
-            // " present or both absent" &
-        )
-    endif
-    used_molecule_idxs = 0
-    do_calc_only_bonded = .false.
-    if (present(molecule_idxs)) then
-        used_molecule_idxs = molecule_idxs(1:num_atoms)
-        do_calc_only_bonded = calc_only_bonded
-    endif
     pbc_cell = 0.0d0
     if (present(cell)) then
         pbc_cell = cell
@@ -724,35 +702,25 @@ subroutine mlip_calc_energy_force_assumed_size( &
         coords, &
         pbc_cell, &
         fbool_to_cbool(present(cell)), &
-        used_molecule_idxs, &
-        fbool_to_cbool(do_calc_only_bonded), &
         out_forces, &
         out_pot_energy &
     )
 endsubroutine
 
-! molecule_idxs and calc_only_bonded must be both present or both absent, if absent
-! calc_only_bonded is false
 subroutine mlip_calc_energy_force_from_external_neighbors( &
     coords, &
     neighborlist, &
     shifts, &
-    molecule_idxs, &
-    calc_only_bonded, &
     out_forces, &
     out_pot_energy &
 )
     real(c_double), contiguous, intent(in) :: coords(:, :)  ! Shape (3, atoms)
     integer(c_int), contiguous, intent(in) :: neighborlist(:, :)  ! Shape (neighbors, 2)
     real(c_double), contiguous, intent(in) :: shifts(:, :)  ! Shape (3, neighbors)
-    integer(c_int), optional, contiguous, intent(in) :: molecule_idxs(:)  ! Shape (atoms,)
-    logical, optional, intent(in) :: calc_only_bonded
     ! Outputs
     real(c_double), intent(out) :: out_forces(*)  ! 3 * atoms values
     real(c_double), intent(out) :: out_pot_energy
 
-    integer(c_int) :: used_molecule_idxs(size(coords, 2))
-    logical :: do_calc_only_bonded
     if (size(coords, 1) /= 3 .or. size(shifts, 1) /= 3 .or. size(neighborlist, 2) /= 2) then
         call exit_with_error( &
             "mlip_calc_energy_force_from_external_neighbors: coords, shifts or" &
@@ -765,32 +733,12 @@ subroutine mlip_calc_energy_force_from_external_neighbors( &
             // " sizes differ" &
         )
     endif
-    if (present(molecule_idxs) .neqv. present(calc_only_bonded)) then
-        call exit_with_error( &
-            "mlip_calc_energy_force_from_external_neighbors: molecule_idxs and" &
-            // " calc_only_bonded must be both present or both absent" &
-        )
-    endif
-    used_molecule_idxs = 0
-    do_calc_only_bonded = .false.
-    if (present(molecule_idxs)) then
-        if (size(molecule_idxs) /= size(coords, 2)) then
-            call exit_with_error( &
-                "mlip_calc_energy_force_from_external_neighbors: molecule_idxs and coords" &
-                // " sizes differ" &
-            )
-        endif
-        used_molecule_idxs = molecule_idxs
-        do_calc_only_bonded = calc_only_bonded
-    endif
     call internal_calc_energy_force_from_external_neighbors( &
         size(coords, 2), &
         size(neighborlist, 1), &
         coords, &
         neighborlist, &
         shifts, &
-        used_molecule_idxs, &
-        fbool_to_cbool(do_calc_only_bonded), &
         out_forces, &
         out_pot_energy &
     )
@@ -1076,6 +1024,11 @@ endsubroutine
 subroutine mlip_set_no_eval_atoms_mask(values)
     integer(c_int), contiguous, intent(in) :: values(:)
     call internal_set_no_eval_atoms_mask(int(size(values), c_int), values)
+endsubroutine
+
+subroutine mlip_set_molecule_idxs(values)
+    integer(c_int), contiguous, intent(in) :: values(:)
+    call internal_set_molecule_idxs(int(size(values), c_int), values)
 endsubroutine
 
 ! Wrapper needed to take arrays of any rank, and convert between fortran strings and
