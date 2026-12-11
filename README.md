@@ -94,7 +94,7 @@ More detailed installation instructions:
     contains:
     - TorchANI's required dependencies, including PyTorch
     - CUDA Toolkit libraries necessary to build the extensions and interface
-    - GFortran and OpenMPI, which are needed to compile Sander and Pmemd (serial and MPI)
+    - GFortran and OpenMPI, which are needed to compile `sander` and `pmemd` (serial and MPI)
     ```bash
     conda env create --file ./environment.yaml
     conda activate ani-amber
@@ -164,7 +164,7 @@ resulting build can't use CUDA devices or the cuAEV CUDA kernels.
 
 ## Usage
 
-Familiarity with Amber, Pmemd and/or Sander is assumed in what follows.
+Familiarity with Amber, `pmemd` and/or `sander` is assumed in what follows.
 
 To use TorchANI-Amber to run full-ML simulations, you need two different namelists in
 your input file:
@@ -196,10 +196,10 @@ There are also some advanced options:
 - `use_cuaev` (*bool*)
    Whether to use the cuAEV compiled extension to accelerate potentials that support it.
 - `use_external_neighborlist` (*bool*)
-   Whether to let Sander | Pmemd handle the neighborlist calculation.
+   Whether to let the MD engine handle the neighborlist calculation.
 - `use_external_nonbond` (*bool*)
-   Whether to let Sander handle all inter-molecular non-bonded interactions. See
-   section *Amber-NB configuration*. Default is `.false.`.
+   Whether to let the MD engine handle all inter-molecular non-bonded interactions. See
+   section *Amber-NB configuration*. Default is `.false.`. (only implemented for `sander`)
 - `model_index` (*int*)
    Select a specific model (0-indexed) from a model ensemble. The default is to use the
    whole ensemble (set to -1). We recommend you do *not* set this flag unless you know
@@ -286,21 +286,17 @@ For a full example see `inputs/ala-dipep-fullml-ani2x-nb/`.
 
 ## Usage of the interface for ML/MM
 
-TorchANI-Amber is also integrated with the QM/MM Sander subsystem, which means you can
-perform ML/MM simulations with it. Sander is *required* for this, Pmemd is not
-supported.
+TorchANI-Amber is also integrated with the QM/MM Amber subsystem, which means you can
+perform ML/MM simulations with it.
 
 If you want to run this kind of dynamics, **instead** of setting `imlip = 1` and
 including the `&mlip` namelist, you should set `ifmlmm = 1` in the `&cntrl` namelist,
-and include the `&mlmm` namelist. The `&mlmm` namelist replaces both the `&mlip` and the
-`&qmmm` namelists: it accepts all the `&mlip` options, and Sander sets up its QM/MM
-subsystem from it. A `&qmmm` namelist can't be used together with `&mlmm`, and
-`ifmlmm = 1` can't be used together with `ifqnt = 1`.
+and include the `&mlmm` namelist.
 
-The `&mlmm` namelist supports, in addition to the `&mlip` options:
+The `&mlmm` namelist supports, in addition to all the `&mlip` options:
 - `ml_mask` (str)
    Amber mask that selects the ML region (e.g. `':1'`). It has no default, if it is not
-   set the ML region is empty and Sander stops with an error.
+   set the ML region is empty and the MD engine stops with an error.
 - `mm_cutoff = 15.0` (double)
    Cutoff (in Angstrom) of the MM atoms that interact with the ML region. It can't be
    set with `mlmm_coupling = 'mechanical-embedding'`.
@@ -308,7 +304,7 @@ The `&mlmm` namelist supports, in addition to the `&mlip` options:
    Whether the bonds to hydrogen within the ML region are constrained by SHAKE (only if
    SHAKE is turned on with `ntc > 1`).
 - `ml_charge = 0` and `ml_spin_mult = 1` (int)
-   Charge and spin multiplicity of the ML region. Sander also uses the charge (e.g. to
+   Charge and spin multiplicity of the ML region. The MD engine also uses the charge (e.g. to
    adjust the MM charges so that the total charge is preserved).
 
 ML/MM and electrostatic related options:
@@ -323,22 +319,21 @@ ML/MM and electrostatic related options:
    Currently available are: `'coulombic'` (*coulombic coupling*, the default),
    `'simple-polarizable'` (*simple polarizable* coupling), `'custom'` (custom ML/MM model,
    see below), `'none'` (no ML/MM coupling) and `'mechanical-embedding'` (or `'me'`).
-   With `'mechanical-embedding'`, Sander calculates the ML/MM interaction with the force
+   With `'mechanical-embedding'`, the MD engine calculates the ML/MM interaction with the force
    field, using the topology charges of the ML region, and the MLIP only calculates the
    energy of the ML region in vacuo. In this case `use_mlip_atomic_charges` and
-   `use_mlip_atomic_volumes` must be `.false.`, and periodic boundary conditions
-   (`igb = 0`) are required.
+   `use_mlip_atomic_volumes` must be `.false.`.
+
+GEEP-like coupling:
 - `mlmm_coupling = 'coulombic-geep'` and `mlmm_coupling = 'simple-polarizable-geep'`
-   Same as `'coulombic'` and `'simple-polarizable'`, but the MM charges are Gaussians
-   (GEEP), which modifies the electrostatic potential and field they generate at the ML
-   atoms. The width of each Gaussian depends on the element of the ML atom. Only
-   supported with the `&mlmm` namelist.
+   Same as `'coulombic'` and `'simple-polarizable'`, but the MM charges are Gaussians,
+   which modifies the electrostatic potential and field they generate at the ML atoms.
+   The width of each Gaussian depends on the element of the ML atom.
 - `geep_sigmas = 'builtin'` (str, or list of doubles)
    GEEP widths, in bohr, only used with the GEEP couplings. `'builtin'` are the widths
    used by pmemd (defined for H to Xe), and `'builtin-carbon'` uses the width of carbon
    for all elements up to Xe. A list of doubles gives the width of each element, starting
-   at H (e.g. `geep_sigmas = 1.9, , , , , 2.8` sets H and C). Elements without a width
-   can't be in the ML region.
+   at H (e.g. `geep_sigmas = 1.9, , , , , 2.8` sets H and C).
 - `geep_factor = 1.0` (double)
    Factor that multiplies all the `geep_sigmas`, only used with the GEEP couplings.
 
@@ -416,19 +411,21 @@ is also supported. This is more complex. Consult the `TorchANI 2` source code fo
 reference implementation of `compute_from_neighbors`. `use_cuaev` and `model_index`
 may not be supported in this case, depending on your model.
 
-*ADVANCED*: AOTInductor-compiled, exported models (PyTorch 2 compilation method) are supported
-on an experimental basis. Support will improve as PyTorch's 2 support improves.
-The easiest way to generate a compliant AOTI package is to use
-`torchani.compile.compile_model(...)` on your model, passing the supported
-configurations as arguments. Consult the `torchani` documentation for more info.
+*EXPERIMENTAL*: AOTInductor-compiled, exported models (PyTorch 2 compilation method) are
+supported. Support will improve as PyTorch's 2 support improves. The easiest way to
+generate a compliant AOTI package is to use `torchani.compile.compile_model(...)` on
+your model, passing the supported configurations as arguments. Consult the `torchani`
+documentation for more info.
 
 *EXPERIMENTAL*: Python models, which don't need to be TorchScript- or
-AOTI-compilable, are run by a Python interpreter embedded in libtorchani. This requires
+AOTI-compilable, are run by an embedded Python interpreter. This requires
 building with `-DTORCHANI_SUPPORT_PYTHON_MODELS=ON` (default `OFF`), which in turn
 requires `TORCHANI_LINK_TO_PYTORCH_LIBS=ON`, since libtorchani then links to
-`libpython` and to the PyTorch wheel's `libtorch_python`. Amber must run with the same
-Python environment (e.g. the conda env) that was used to build. A Python model is a
-directory, passed as `model_type`:
+`libpython` and to the `libtorch_python`, and the interpreter loads `torch` on model
+initialization. Mismatches in the loaded `torch` by the interpreter could lead to
+runtime failures otherwise. Amber must run with the same Python environment (e.g. the
+conda env) that was used to build. A Python model is a directory, passed as
+`model_type`:
 
 ```
 my-model/
@@ -443,13 +440,10 @@ def make_model(device: str, dtype: torch.dtype) -> torch.nn.Module:
     ...
 ```
 
-The returned module must have the same methods as the TorchScript models described
-below (they don't need `@torch.jit.export`). `charge` is always a tensor, and all
-arguments except the leading positional ones (`species_coords`, or `species, coords,
-neighbor_idxs, shifts`, or the ML/MM coords and charges) are passed by name. Loading a
-model runs its `model.py`, so only load trusted models. Other `.py` files and packages
-in the model directory are importable by `model.py`, and their names must not clash
-with installed Python packages or with the files of other loaded Python models.
+The returned module must have the same methods as the TorchScript models described below
+(they don't need `@torch.jit.export`). Loading a model runs its `model.py`. Other `.py`
+files and packages in the model directory are importable by `model.py`.
+
 These `&mlip` options only apply to Python models, and are ignored with a warning for
 other formats:
 
@@ -457,16 +451,14 @@ other formats:
    By default `.to(device=device, dtype=dtype)` and `.eval()` are called on the model
    returned by `make_model`. Set to `.true.` to skip both. Default is `.false.`
 - `do_torch_compile` (*bool*)
-   Compile the `forward`, `compute_from_external_neighbors`, `compute_mlmm` and
-   `compute_multipole_mlmm` methods of the model (those it has) with `torch.compile`.
+   Compile model by calling `torch.compile` internally (this is different
+   from the AOTI-Compiled model support, and simpler for models to support).
    Default is `.false.`
 - `torch_compile_mode` (*string*)
    The `mode` passed to `torch.compile`: `"default"`, `"reduce-overhead"`,
    `"max-autotune"` or `"max-autotune-no-cudagraphs"`. Requires `do_torch_compile`.
-   Default is `"default"`. On CUDA, `"reduce-overhead"` and `"max-autotune"` use CUDA
-   graphs, which record a new graph for each new input shape (e.g. each new number of
-   MM atoms within the cutoff in ML/MM), and `"max-autotune"` can take minutes to
-   compile.
+   Default is `"default"`. It is recommended to keep this as the default unless you
+   know what you are doing. For details consult the `torch` documentation.
 
 *ADVANCED*: The exact requirements are as follows. If the model outputs atomic energies,
 `forward` must have the following signature:
@@ -478,23 +470,20 @@ def forward(
     cell: Tensor | None = None,
     pbc: Tensor | None = None,
     charge: Tensor | None = None,  # Net charge per molec, shape: (1,) for single molec
-    spin_mult: Tensor | None = None,  # Spin multiplicity per molec, shape: (1,) for single molec
+    spin_mult: Tensor | None = None,  # Spin mult per molec, shape: (1,) for single molec
     atomic: bool = False,  # Controls atomic energy decomposition
     ensemble_values: bool = False,  # Controls whether the model outputs ensemble values
     molecule_idxs: Tensor | None = None,  # Can be used if your mlip needs
 ) -> dict[str, Tensor]:
-    # Where the output is a dict with:
+    ...
+    # The output is a dict with:
     #     - "energies" (shape: [1,])
     #     - Optionally, extra outputs of the model, e.g.
     #       "atomic_charges" (shape: [1, atoms]) or "atomic_volumes" (shape: [1, atoms])
-    # For more information about the signature consult the `TorchANI 2` docs
-    # and source code.
-    ...
-    return {"energies": energies, "atomic_charges": atomic_charges}
+    return {"energies": energies}
 ```
 
-`charge` and `spin_mult` are `int64` tensors with one entry per molecule (the first dim
-of the coords).
+`charge` and `spin_mult` are `int64` tensors.
 
 If you want to use the internal Amber neighborlists, your should additionally
 support the following method:
@@ -513,14 +502,10 @@ def compute_from_external_neighbors(
     ensemble_values: bool = False,
     molecule_idxs: Tensor | None = None,  # Can be used if your mlip needs
 ) -> dict[str, Tensor]:
-    # Where the output is a dict, the same as for 'forward'
     ...
-    return {"energies": energies, "atomic_charges": atomic_charges}
+    # The output is a dict, same as 'forward'
+    return {"energies": energies}
 ```
-
-*EXPERIMENTAL*: If you want to use the 'switching' feature, the model should correctly
-respect the `ensemble_values` contract. Energies and atomic charges must have
-an extra dim prepended in this case, which indexes the models in the network.
 
 ## Tests
 
@@ -543,15 +528,17 @@ TORCH_CPP_LOG_LEVEL=INFO sander -O -i md.in ...
 Valid values are `INFO`, `WARNING` (default), `ERROR` and `FATAL`. This also
 enables LibTorch's own messages.
 
-## Notes on LibTorch (C++) and PyTorch (Python) compatibility when using TorchScript
+## LibTorch (C++) and PyTorch (Python) compatibility when using TorchScript
 
-**NOTE**: This is a non-issue if you use the normal installation instructions,
-but it may be an issue if you use your own custom approach or models.
+This may be an issue only if you use your own custom JIT compiled models.
 
 If using TorchScript, it is important that the models used are JIT-compiled using the
 same PyTorch version as the LibTorch version linked to the libraries. For example, if
 `torch.__version__ == 2.13` when compiling JIT'ed models, then the linked LibTorch must
-also be 2.13, otherwise LibTorch may fail to load the models, or load them incorrectly.
+also be 2.13, otherwise LibTorch *may* fail to load the models, or load them incorrectly.
+
+Typically, loading works anyways unless the models have compiled extensions, but
+TorchScript provides no guarantee about this
 
 ## Support for custom ML/MM models
 

@@ -70,10 +70,23 @@ void mlip_set_atomic_numbers(
 
 // Exclude the atoms with value 1 from the evaluation: they feel no forces, and don't
 // contribute to the energy. values has one 0 or 1 per atom passed to
-// mlip_set_atomic_numbers. Exits if any value is not 0 or 1, or if num_atoms doesn't
-// match.
+// mlip_set_atomic_numbers. Required if and only if no_eval_mask is set: exits if it
+// is not set, and the mlip_calc_* functions exit if it is set and this was not
+// called. The mask may exclude no atoms. Exits if any value is not 0 or 1, or if
+// num_atoms doesn't match.
 // Not supported by the ML/MM functions. In Fortran, num_atoms is size(values)
 void mlip_set_no_eval_atoms_mask(
+    int num_atoms,
+    int values[]  // Shape (num_atoms,)
+);
+
+// Set the index of the molecule of each atom passed to mlip_set_atomic_numbers.
+// Required if use_external_nonbond, in which case only intra-molecular interactions
+// are calculated, and the mlip_calc_* functions exit if it is not set. Exits if
+// use_external_nonbond is false, if num_atoms doesn't match, or if called more than
+// once after each mlip_initialize. Can be called before or after
+// mlip_set_no_eval_atoms_mask. In Fortran, num_atoms is size(values)
+void mlip_set_molecule_idxs(
     int num_atoms,
     int values[]  // Shape (num_atoms,)
 );
@@ -101,8 +114,6 @@ void mlip_calc_energy_force(
     double coords[][3],  // Shape (num_atoms, 3)
     double cell[][3],  // Shape (3, 3)
     bool use_pbc,
-    int molecule_idxs[],  // Shape (num_atoms,)
-    bool calc_only_bonded,
     /* outputs */
     double out_forces[][3],  // Shape (num_atoms, 3)
     double* out_pot_energy
@@ -117,8 +128,6 @@ void mlip_calc_energy_force_from_external_neighbors(
     double coords[][3],  // Shape (num_atoms, 3)
     int* neighborlist,  // Shape (2, num_neighbors)
     double shifts[][3],  // Shape (num_neighbors, 3)
-    int molecule_idxs[],  // Shape (num_atoms,)
-    bool calc_only_bonded,
     /* outputs */
     double out_forces[][3],  // Shape (num_atoms, 3)
     double* out_pot_energy

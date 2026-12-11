@@ -150,6 +150,23 @@ void throwIfNoEvalAtoms(
     }
 }
 
+// The md engine resolves no_eval_mask to atoms, and must pass them with
+// mlip_set_no_eval_atoms_mask
+void throwIfNoEvalMaskIsNotPassed(
+    std::source_location loc = std::source_location::current()
+) {
+    bool no_eval_mask_is_set =
+        global_config.getString("no_eval_mask").find_first_not_of(' ')
+        != std::string::npos;
+    if (no_eval_mask_is_set and not tensor_container.contains("__do_eval_atoms_idxs")) {
+        throw std::runtime_error(
+            std::string(loc.function_name())
+            + " requires the no-eval atoms mask if no_eval_mask is set, call"
+            + " mlip_set_no_eval_atoms_mask first"
+        );
+    }
+}
+
 void throwIfNoMlmmConfig(
     const config::GlobalConfig& config,
     std::source_location loc = std::source_location::current()
@@ -209,6 +226,20 @@ std::vector<long> mlAtomicNumbers() {
     return std::vector<long>(
         atomic_nums.data_ptr<long>(), atomic_nums.data_ptr<long>() + atomic_nums.numel()
     );
+}
+
+// Only intra-molecular interactions are calculated if use_external_nonbond
+std::optional<torch::Tensor> moleculeIdxs() {
+    if (not global_config.getBool("use_external_nonbond")) {
+        return std::nullopt;
+    }
+    if (not tensor_container.contains("__molecule_idxs")) {
+        throw std::runtime_error(
+            "use_external_nonbond = T requires the molecule idxs, call"
+            " mlip_set_molecule_idxs first"
+        );
+    }
+    return tensor_container.get("__molecule_idxs");
 }
 
 // Polarizabilities of the ML atoms (AU), from the ML/MM config. Throws if the
@@ -614,7 +645,7 @@ void calcEnergyForceCustomMlmm(
         /*mm_cutoff=*/0.0,
         /*atomic=*/false,
         /*ensemble_values=*/false,
-        /*molecule_idxs=*/std::nullopt,
+        moleculeIdxs(),
         /*calc_forces=*/true
     );
     storeResults(output);
@@ -721,7 +752,7 @@ void calcEnergyForceMlmm(
         global_config.getInt("ml_spin_mult"),
         /*atomic=*/false,
         /*ensemble_values=*/false,
-        /*molecule_idxs=*/std::nullopt,
+        moleculeIdxs(),
         /*calc_forces=*/coupling_is_none || model_is_aoti,
         /*calc_qbc_and_qbc_grad=*/calc_qbc
     );
@@ -1137,6 +1168,14 @@ void mlip_set_no_eval_atoms_mask(int num_atoms, int values[]) {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
         throwIfChargesGraphIsRetained();
+        bool no_eval_mask_is_set =
+            global_config.getString("no_eval_mask").find_first_not_of(' ')
+            != std::string::npos;
+        if (not no_eval_mask_is_set) {
+            throw std::runtime_error(
+                "mlip_set_no_eval_atoms_mask requires no_eval_mask to be set"
+            );
+        }
         torch::Tensor all_atomic_numbers = tensor_container.get("__all_atomic_numbers");
         if (num_atoms != all_atomic_numbers.size(1)) {
             throw std::runtime_error(
@@ -1180,6 +1219,51 @@ void mlip_set_no_eval_atoms_mask(int num_atoms, int values[]) {
         if (tensor_container.contains("__geep_sigmas")) {
             tensor_container.store("__geep_sigmas", computeMlGeepSigmas());
         }
+        if (tensor_container.contains("__all_molecule_idxs")) {
+            torch::Tensor molecule_idxs = tensor_container.get("__all_molecule_idxs")
+                                              .index_select(0, do_eval_atoms_idxs);
+            tensor_container.store("__molecule_idxs", molecule_idxs);
+        }
+    } catch (const std::exception& e) {
+        utils::printError(e.what());
+        std::exit(2);
+    }
+}
+
+void mlip_set_molecule_idxs(int num_atoms, int values[]) {
+    try {
+        throwIfNotInitialized(global_config);
+        throwIfNoAtomicNumbers(global_config);
+        throwIfChargesGraphIsRetained();
+        if (not global_config.getBool("use_external_nonbond")) {
+            throw std::runtime_error(
+                "mlip_set_molecule_idxs requires use_external_nonbond = T"
+            );
+        }
+        if (tensor_container.contains("__all_molecule_idxs")) {
+            throw std::runtime_error(
+                "mlip_set_molecule_idxs can only be called once after each"
+                " mlip_initialize"
+            );
+        }
+        torch::Tensor all_atomic_numbers = tensor_container.get("__all_atomic_numbers");
+        if (num_atoms != all_atomic_numbers.size(1)) {
+            throw std::runtime_error(
+                "The molecule idxs have " + std::to_string(num_atoms)
+                + " values, but there are " + std::to_string(all_atomic_numbers.size(1))
+                + " atoms"
+            );
+        }
+        torch::Tensor all_molecule_idxs =
+            tensor_utils::intBufToI64Tensor(global_config, values, {num_atoms});
+        torch::Tensor molecule_idxs = all_molecule_idxs;
+        if (tensor_container.contains("__do_eval_atoms_idxs")) {
+            molecule_idxs = all_molecule_idxs.index_select(
+                0, tensor_container.get("__do_eval_atoms_idxs")
+            );
+        }
+        tensor_container.store("__all_molecule_idxs", all_molecule_idxs);
+        tensor_container.store("__molecule_idxs", molecule_idxs);
     } catch (const std::exception& e) {
         utils::printError(e.what());
         std::exit(2);
@@ -1212,8 +1296,6 @@ void mlip_calc_energy_force_from_external_neighbors(
     double coords_buf[][3],
     int neighborlist_buf[],
     double shifts_buf[][3],
-    int* molecule_idxs_buf,  // Shape (num_atoms,)
-    bool calc_only_bonded,
     /* outputs */
     double forces_buf[][3],
     double* pot_energy_buf
@@ -1221,6 +1303,7 @@ void mlip_calc_energy_force_from_external_neighbors(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfAtomsNumMismatch(num_atoms);
         torch::Tensor atomic_numbers = tensor_container.get("__atomic_numbers");
         timing::ScopedTimer timer{};
@@ -1259,17 +1342,6 @@ void mlip_calc_energy_force_from_external_neighbors(
             coords = coords.index_select(1, {do_eval_atoms_idxs});
         }
 
-        std::optional<torch::Tensor> maybe_molecule_idxs;
-        if (calc_only_bonded) {
-            torch::Tensor molecule_idxs = tensor_utils::intBufToI64Tensor(
-                global_config, molecule_idxs_buf, {num_atoms}
-            );
-            if (global_config.useNoEvalAtoms()) {
-                molecule_idxs =
-                    molecule_idxs.index({tensor_container.get("__do_eval_atoms_idxs")});
-            }
-            maybe_molecule_idxs = molecule_idxs;
-        }
         mlip::MlipOutput output = model->computeFromExternalNeighbors(
             atomic_numbers,
             coords,
@@ -1279,7 +1351,7 @@ void mlip_calc_energy_force_from_external_neighbors(
             global_config.getInt("ml_spin_mult"),
             /*atomic=*/false,
             /*ensemble_values=*/false,
-            maybe_molecule_idxs,
+            moleculeIdxs(),
             /*calc_forces=*/true
         );
         storeResults(output);
@@ -1305,14 +1377,13 @@ void mlip_calc_energy_force(
     double coords_buf[][3],
     double cell_buf[][3],
     bool use_pbc,
-    int* molecule_idxs_buf,
-    bool calc_only_bonded,
     double forces_buf[][3],
     double* pot_energy_buf
 ) {
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfAtomsNumMismatch(num_atoms);
         torch::Tensor atomic_numbers = tensor_container.get("__atomic_numbers");
         timing::ScopedTimer timer{};
@@ -1330,17 +1401,6 @@ void mlip_calc_energy_force(
         if (use_pbc) {
             maybe_cell = tensor_utils::dblBufToCellTensor(global_config, cell_buf);
         }
-        std::optional<torch::Tensor> maybe_molecule_idxs;
-        if (calc_only_bonded) {
-            torch::Tensor molecule_idxs = tensor_utils::intBufToI64Tensor(
-                global_config, molecule_idxs_buf, {num_atoms}
-            );
-            if (global_config.useNoEvalAtoms()) {
-                molecule_idxs =
-                    molecule_idxs.index({tensor_container.get("__do_eval_atoms_idxs")});
-            }
-            maybe_molecule_idxs = molecule_idxs;
-        }
         mlip::MlipOutput output = model->computeSinglePoint(
             atomic_numbers,
             coords,
@@ -1349,7 +1409,7 @@ void mlip_calc_energy_force(
             global_config.getInt("ml_spin_mult"),
             /*atomic=*/false,
             /*ensemble_values=*/false,
-            maybe_molecule_idxs,
+            moleculeIdxs(),
             /*calc_forces=*/true
         );
         storeResults(output);
@@ -1387,6 +1447,7 @@ void mlip_calc_energy_force_mlmm(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfNoMlmmConfig(global_config);
         throwIfNoEvalAtoms(global_config);
         throwIfAtomsNumMismatch(ml_atoms_num);
@@ -1427,6 +1488,7 @@ void mlip_calc_energy_force_mlmm_qbc(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfNoMlmmConfig(global_config);
         throwIfNoEvalAtoms(global_config);
         throwIfAtomsNumMismatch(ml_atoms_num);
@@ -1460,6 +1522,7 @@ void mlip_calc_energy_atomic_charges_retain(
     try {
         throwIfNotInitialized(global_config);
         throwIfNoAtomicNumbers(global_config);
+        throwIfNoEvalMaskIsNotPassed();
         throwIfNoEvalAtoms(global_config);
         throwIfAtomsNumMismatch(num_atoms);
         if (model->format() == mlip::ModelFormat::PT2_AOTI) {
@@ -1484,7 +1547,7 @@ void mlip_calc_energy_atomic_charges_retain(
             global_config.getInt("ml_spin_mult"),
             /*atomic=*/false,
             /*ensemble_values=*/false,
-            /*molecule_idxs=*/std::nullopt,
+            moleculeIdxs(),
             /*calc_forces=*/false
         );
         if (output.count("atomic_charges") == 0) {
