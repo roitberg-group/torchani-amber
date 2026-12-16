@@ -1,0 +1,43 @@
+! TorchANI-Amber test input (ML/MM, anionic ML region: acetate in a TIP3P droplet)
+&cntrl
+    ifqnt = 1  ! Use QM/MM
+    imin = 0  ! Dynamics
+    nstlim = 2000  ! Total num of dynamics steps (1 ps)
+    ntx = 1  ! Only read input coords, not vels
+    tempi = 300.0
+    ntb = 0  ! No PBC
+    igb = 6  ! Vacuum
+    cut = 999.0  ! No cutoff
+    ntxo = 2  ! Dump restart as NetCDF 3
+    ioutfm = 1  ! Dump traj as NetCDF 3
+    ntwx = 10  ! Dump coords every 10 steps
+    ntpr = 10  ! Dump mdout 'logs' every 10 steps
+    dt = 0.0005  ! Timestep (ps)
+    ntc = 2  ! Shake ON, for the water molecules only
+    ntf = 2  ! Shake ON
+    noshakemask = ":1"
+    ig = 5541  ! Manual seed for reproducibility
+/
+&qmmm
+    qm_theory = "EXTERN"  ! Required for all ML/MM TorchANI-Amber dynamics
+    qm_ewald = 0  ! Required for Sander EXTERN QM/MM
+    qmmask = ":1"  ! Select acetate as the QM-region
+    qmcharge = -1  ! Net charge of the QM-region
+    qmshake = 0  ! Shake OFF for the QM-region
+    qmcut = 999.0
+/
+&ani
+    cuda_device_index = 0
+    use_cuda_device = .True.
+    use_cuaev = .False.
+    ! AIMNet2 with ANImbis-q+-1 charges. Only nocut versions are supported for ML/MM
+    model_type = "aimnet2-b973c-mbisq-nocut"
+    use_double_precision = .True.
+    use_torch_coupling = .True.  ! Required for charged systems
+    use_torchani_charges = .True.
+    mlmm_coupling = 1  ! Simple polarizable coupling (with MBIS charges)
+    write_charges = .True.
+    model_index = -1
+    use_amber_neighborlist = .False.
+/
+! End TorchANI-Amber test input

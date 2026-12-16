@@ -1,5 +1,6 @@
 #include <torchani.h>
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -678,6 +679,170 @@ TEST_CASE("Charges for host electrostatics") {
             for (int c = 0; c != 3; ++c) {
                 FLOAT_EQ(vjp_forces[j][c], ref_forces[j][c], false);
             }
+        }
+    }
+}
+
+
+namespace {
+struct IonSpec {
+    std::string name;
+    int net_charge;
+    std::vector<int> atomic_numbers;
+    std::vector<std::array<double, 3>> coords;
+    // Charges calculated with the code used to train ANImbis-q±1 (float64)
+    std::vector<double> animbis_qpm1_charges;
+};
+
+// Energies and forces due to the ML/MM coupling only (the in-vacuo part is subtracted)
+struct IonCouplingOutput {
+    std::vector<double> atomic_charges;
+    std::vector<std::array<double, 3>> forces_on_atoms;
+    double energy;
+};
+
+IonCouplingOutput calc_ion_coupling(
+    const IonSpec& ion, std::vector<std::array<double, 3>> coords
+) {
+    const int size = static_cast<int>(coords.size());
+    // A TIP3P water
+    double env_charge_coords[3][3] = {{4.2, 0.5, 0.3}, {3.4, 0.1, 0.6}, {4.9, -0.1, 0.2}};
+    double env_charges[3] = {-0.834, 0.417, 0.417};
+    double no_env_charges[3] = {0.0, 0.0, 0.0};
+    std::vector<double> alphas(size, 1.0);
+    IonCouplingOutput out;
+    out.atomic_charges.resize(size);
+    out.forces_on_atoms.resize(size);
+    std::vector<std::array<double, 3>> vacuum_forces(size);
+    double env_forces[3][3];
+    double invacuo, pol, dist, coulomb, total;
+    for (bool coupled : {true, false}) {
+        auto& forces = coupled ? out.forces_on_atoms : vacuum_forces;
+        torchani_calc_energy_force_with_coupling(
+            size,
+            3,
+            0.5,
+            reinterpret_cast<double(*)[3]>(coords.data()),
+            alphas.data(),
+            env_charge_coords,
+            coupled ? env_charges : no_env_charges,
+            /* predict_charges= */ true,
+            /* use_simple_polarization_correction= */ true,
+            /* use_charge_derivatives= */ true,
+            ion.net_charge,
+            reinterpret_cast<double(*)[3]>(forces.data()),
+            env_forces,
+            out.atomic_charges.data(),
+            &invacuo,
+            &pol,
+            &dist,
+            &coulomb,
+            &total
+        );
+        if (coupled) {
+            out.energy = pol + dist + coulomb;
+        }
+    }
+    for (int j = 0; j != size; ++j) {
+        for (int c = 0; c != 3; ++c) {
+            out.forces_on_atoms[j][c] -= vacuum_forces[j][c];
+        }
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE("AIMNet2 with MBIS charges: ML/MM coupling of ions") {
+    auto model_type = GENERATE(
+        as<std::string>{},
+        "aimnet2-b973c-mbis-nocut",
+        "aimnet2-wb97m-mbis-nocut",
+        "aimnet2-b973c-mbisq-nocut",
+        "aimnet2-wb97m-mbisq-nocut"
+    );
+    std::string model_path =
+        std::string(TORCHANI_MLIPS_BUILD_DIR) + "/aimnet2/" + model_type + ".pt";
+    if (not std::ifstream(model_path).good()) {
+        SKIP("Model not found (" << model_path << ")");
+    }
+    int use_cuda_device = GENERATE(0, 1);
+    if (use_cuda_device and std::getenv("TORCHANI_SKIP_CUDA_TESTS")) {
+        SKIP("CUDA tests disabled by TORCHANI_SKIP_CUDA_TESTS");
+    }
+    auto ion = GENERATE(
+        IonSpec{
+            "acetate",
+            -1,
+            {6, 6, 8, 8, 1, 1, 1},
+            {{0.0, 0.0, 0.0},
+             {1.54, 0.0, 0.0},
+             {2.13, 1.10, 0.0},
+             {2.13, -1.10, 0.0},
+             {-0.38, 1.02, 0.0},
+             {-0.38, -0.51, 0.89},
+             {-0.38, -0.51, -0.89}},
+            {-0.554864, 0.821008, -0.793827, -0.798670, 0.107373, 0.109490, 0.109490}
+        },
+        IonSpec{
+            "methylammonium",
+            1,
+            {6, 7, 1, 1, 1, 1, 1, 1},
+            {{0.0, 0.0, 0.0},
+             {1.50, 0.0, 0.0},
+             {-0.36, 1.03, 0.0},
+             {-0.36, -0.51, 0.89},
+             {-0.36, -0.51, -0.89},
+             {1.84, -0.97, 0.0},
+             {1.84, 0.48, 0.84},
+             {1.84, 0.48, -0.84}},
+            {-0.217541, -0.587593, 0.174553, 0.175325, 0.175325, 0.426124, 0.426903, 0.426903}
+        }
+    );
+    INFO("Model: " << model_type << ", ion: " << ion.name << ", CUDA: " << use_cuda_device);
+
+    const int size = static_cast<int>(ion.atomic_numbers.size());
+    std::vector<int> no_eval_atoms(size, 0);
+    torchani_initialize(
+        size,
+        ion.atomic_numbers.data(),
+        no_eval_atoms.data(),
+        0,
+        model_type.c_str(),
+        -1,
+        /* use_double_precision= */ true,
+        use_cuda_device,
+        /* use_cuaev= */ false
+    );
+    IonCouplingOutput out = calc_ion_coupling(ion, ion.coords);
+
+    double net_charge = 0.0;
+    for (double q : out.atomic_charges) {
+        net_charge += q;
+    }
+    CHECK_THAT(net_charge, WithinAbs(ion.net_charge, 1e-6));
+    if (model_type.find("-mbisq-") != std::string::npos) {
+        for (int j = 0; j != size; ++j) {
+            CHECK_THAT(
+                out.atomic_charges[j], WithinAbs(ion.animbis_qpm1_charges[j], 1e-5)
+            );
+        }
+    }
+
+    // The forces must be minus the gradient of the coupling energy. This fails if the
+    // dq/dR contribution is missing. Only the coupling is checked, since AIMNet2 keeps
+    // part of its arithmetic in float32, which is too noisy for finite differences
+    const double step = 1e-3;
+    for (int j = 0; j != size; ++j) {
+        for (int c = 0; c != 3; ++c) {
+            auto displaced = ion.coords;
+            displaced[j][c] += step;
+            double ene_plus = calc_ion_coupling(ion, displaced).energy;
+            displaced[j][c] -= 2 * step;
+            double ene_minus = calc_ion_coupling(ion, displaced).energy;
+            CHECK_THAT(
+                out.forces_on_atoms[j][c],
+                WithinAbs(-(ene_plus - ene_minus) / (2 * step), 5e-3)
+            );
         }
     }
 }

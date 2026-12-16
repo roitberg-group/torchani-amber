@@ -123,7 +123,7 @@ if __name__ == "__main__":
         aimnet2_files = [
             JIT_DIR / "aimnet2" / f"aimnet2-{lot}-{mbis}{suffix}.pt"
             for lot in ("b973c", "wb97m")
-            for mbis in ("", "mbis-")
+            for mbis in ("", "mbis-", "mbisq-")
             for suffix in ("nocut", "dsf")
         ]
         if all(f.exists() for f in aimnet2_files) and not args.force:

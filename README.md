@@ -294,7 +294,8 @@ Output related options:
 ML/MM and electrostatic related options:
 - `use_torchani_charges` (bool)
    **This option can only be specified if a charge-predicting model is selected.**
-   Currently the `model_type`s that support it are `animbis` and `aimnet2-*-mbis-*`.
+   Currently the `model_type`s that support it are `animbis`, `aimnet2-*-mbis-*` and
+   `aimnet2-*-mbisq-*` (see *Charged ML regions* below).
    Partial charges for the QM atoms will be predicted by TorchANI (MBIS atomic charges at
    the `wB97X/def2-TZVPP` level of theory, *in vacuo*, for ANI-mbis) in each step. These
    charges are geometry-dependent, and the derivatives w.r.t. coordinates are used to
@@ -322,7 +323,7 @@ A template for the first setting (simple polarizable with variable charges) is:
     qmcut = 15.0  ! Recommended
 /
 &ani
-    model_type = 'animbis'  ! Charge-predicting model, 'animbis' or 'aimnet2-*-mbis-*'
+    model_type = 'animbis'  ! Charge-predicting model, 'animbis' or 'aimnet2-*-mbis(q)-*'
     use_torchani_charges = .true.  ! Use geometry dependent, nn-predicted charges
     mlmm_coupling = 1  ! Simple polarizable coupling
     use_torch_coupling = .True.  ! Accelerated torch coupling
@@ -352,6 +353,34 @@ An example of the second (coulombic with fixed charges, i.e. mechanical embeddin
     ! ... Add the rest of the TorchANI-Amber config options here
 /
 ```
+
+### Charged ML regions
+
+For anionic or cationic ML regions set `qmcharge` in the `&qmmm` namelist, and use one of
+the `aimnet2-*-mbisq-nocut` models:
+
+```raw
+&qmmm
+    ! ... Same as before
+    qmcharge = -1  ! Net charge of the ML region
+/
+&ani
+    model_type = 'aimnet2-b973c-mbisq-nocut'  ! or 'aimnet2-wb97m-mbisq-nocut'
+    use_torchani_charges = .true.
+    mlmm_coupling = 1
+    use_torch_coupling = .true.  ! Required for charged systems
+/
+```
+
+The in-vacuo energy is calculated by AimNet2, and the charges by ANImbis-q±1: ANImbis,
+conditioned on the net charge, and fine-tuned on the MBIS charges (`wB97X/6-31G(d)`, *in
+vacuo*) of anions and cations. Take into account that:
+
+- It supports H, C, N, O, S, F, Cl elements.
+- It was trained with net charges of -1 and +1, and molecules of up to 14 atoms. The net
+  charge per atom is an input of the model, so larger ML regions are an extrapolation.
+- The `aimnet2-*-mbis-*` models also run with a net charge, but their charges come from
+  ANImbis, trained only on neutral molecules. They are not recommended for ions.
 
 Many experimental options are also available for ML/MM. Please don't use experimental
 options unless you are a developer or you know exactly what you are doing, they are not
