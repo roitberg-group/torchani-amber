@@ -279,31 +279,6 @@ class ANIqAllowNonzeroCharge(ANIq):
         assert coords.shape == (elem_idxs.shape[0], elem_idxs.shape[1], 3)
 
 
-# ANImbis, with dummy energy networks, and with uninitialized charge networks
-def _build_animbis_charge_model(strategy: str, ensemble_size: int = 8) -> ANIq:
-    asm = Assembler(cls=ANIqAllowNonzeroCharge, periodic_table_index=True)
-    asm.set_symbols(SYMBOLS_2X)
-    asm.set_global_cutoff_fn("cosine")
-    asm.set_aev_computer(radial="ani2x", angular="ani2x", strategy=strategy)
-    asm.set_atomic_networks(ctor="ani2x")
-    asm.set_atomic_networks(
-        cls=_ZeroANINetworks,
-        ctor="default",
-        kwargs={"bias": False, "activation": "gelu"},
-    )
-    asm.set_charge_networks(
-        cls=_ANINetworksDiscardFirstScalar,
-        ctor="ani2x",
-        kwargs={"out_dim": 2, "bias": False, "activation": "gelu"},
-        normalizer=ChargeNormalizer.from_electronegativity_and_hardness(
-            asm.symbols, scale_weights_by_charges_squared=True
-        ),
-    )
-    asm.set_neighborlist("adaptive")
-    asm.set_zeros_as_self_energies()  # Dummy energies
-    return tp.cast(ANIq, asm.assemble(ensemble_size))
-
-
 class AimNet2Mbis(AimNet2Wrapper):
     def __init__(
         self,
@@ -315,7 +290,27 @@ class AimNet2Mbis(AimNet2Wrapper):
         strategy: str = "pyaev",
     ) -> None:
         super().__init__(model, method_lr, cutoff_lr, dsf_alpha, output_hartree)
-        model = _build_animbis_charge_model(strategy)
+        asm = Assembler(cls=ANIqAllowNonzeroCharge, periodic_table_index=True)
+        asm.set_symbols(SYMBOLS_2X)
+        asm.set_global_cutoff_fn("cosine")
+        asm.set_aev_computer(radial="ani2x", angular="ani2x", strategy=strategy)
+        asm.set_atomic_networks(ctor="ani2x")
+        asm.set_atomic_networks(
+            cls=_ZeroANINetworks,
+            ctor="default",
+            kwargs={"bias": False, "activation": "gelu"},
+        )
+        asm.set_charge_networks(
+            cls=_ANINetworksDiscardFirstScalar,
+            ctor="ani2x",
+            kwargs={"out_dim": 2, "bias": False, "activation": "gelu"},
+            normalizer=ChargeNormalizer.from_electronegativity_and_hardness(
+                asm.symbols, scale_weights_by_charges_squared=True
+            ),
+        )
+        asm.set_neighborlist("adaptive")
+        asm.set_zeros_as_self_energies()  # Dummy energies
+        model = tp.cast(ANIq, asm.assemble(8))
 
         ani2x_state_dict = _fetch_state_dict("ani2x_state_dict.pt")
         aev_state_dict = {
@@ -367,6 +362,33 @@ class AimNet2Mbis(AimNet2Wrapper):
         return SpeciesEnergiesAtomicCharges(species, energies, atomic_charges)
 
 
+# Single ANImbis network, with dummy energies, and with uninitialized weights
+# NOTE: Only used by AimNet2MbisQ. This is the same code as in AimNet2Mbis.__init__, but
+# with an ensemble size of 1. It is duplicated on purpose, to leave AimNet2Mbis as it is
+def _build_animbis_charge_model(strategy: str) -> ANIq:
+    asm = Assembler(cls=ANIqAllowNonzeroCharge, periodic_table_index=True)
+    asm.set_symbols(SYMBOLS_2X)
+    asm.set_global_cutoff_fn("cosine")
+    asm.set_aev_computer(radial="ani2x", angular="ani2x", strategy=strategy)
+    asm.set_atomic_networks(ctor="ani2x")
+    asm.set_atomic_networks(
+        cls=_ZeroANINetworks,
+        ctor="default",
+        kwargs={"bias": False, "activation": "gelu"},
+    )
+    asm.set_charge_networks(
+        cls=_ANINetworksDiscardFirstScalar,
+        ctor="ani2x",
+        kwargs={"out_dim": 2, "bias": False, "activation": "gelu"},
+        normalizer=ChargeNormalizer.from_electronegativity_and_hardness(
+            asm.symbols, scale_weights_by_charges_squared=True
+        ),
+    )
+    asm.set_neighborlist("adaptive")
+    asm.set_zeros_as_self_energies()  # Dummy energies
+    return tp.cast(ANIq, asm.assemble(1))
+
+
 class ChargeEmbedding(Module):
     r"""Molecular features, as a continuous function of the net charge (Q, Q / N)"""
 
@@ -403,7 +425,7 @@ class AimNet2MbisQ(AimNet2Wrapper):
         charge_state_dict_path: Path | str = ANIMBIS_QPM1_PATH,
     ) -> None:
         super().__init__(model, method_lr, cutoff_lr, dsf_alpha, output_hartree)
-        animbis = _build_animbis_charge_model(strategy, ensemble_size=1)
+        animbis = _build_animbis_charge_model(strategy)
         nnp = animbis.potentials["nnp"]
         embedding = ChargeEmbedding()
         for network in nnp.charge_networks.atomics.values():
