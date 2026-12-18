@@ -128,7 +128,9 @@ class AimNet2Wrapper(torch.nn.Module):
         molecule_idxs: Tensor | None = None,
     ) -> SpeciesEnergiesAtomicCharges:
         species, coords = species_coords
-        neighbors_lr = self._calc_neighbors(species, coords, cell, pbc, molecule_idxs)
+        neighbors_lr = self._calc_neighbors(
+            species, coords.detach(), cell, pbc, molecule_idxs
+        )
         # Delegate call since torchscript does not support super().forward()
         return self._run_aimnet_forward(
             species,
@@ -206,7 +208,10 @@ class AimNet2Wrapper(torch.nn.Module):
         self, coords: Tensor, neighbors: Neighbors, inv_cell: Tensor
     ) -> tuple[Tensor, Tensor, Tensor]:
         atoms_num = coords.shape[1]
-        shift_idxs = torch.round(reconstruct_shifts(coords, neighbors) @ inv_cell)
+        # Integers, so they carry no gradient (neighbors may be attached to the graph)
+        shift_idxs = torch.round(
+            reconstruct_shifts(coords, neighbors) @ inv_cell
+        ).detach()
         dense_nb, sort_idxs, mask, max_neigh = self._sparse_to_dense(
             neighbors.indices, atoms_num
         )
@@ -241,7 +246,11 @@ class AimNet2Wrapper(torch.nn.Module):
     ) -> Neighbors:
         # Neighborlist is "complete" (duplicated)
         # edge_attrs is None for these models
-        neigh_lr = self._nlist(self._cutoff_lr, species, coords.detach(), cell, pbc)
+        # NOTE: AimNet2 only uses the indices and shifts, and recalculates the distances
+        # from the coords, so 'coords' can be detached by the caller. ANI-style charge
+        # networks get their gradients *only* through the neighbors, so for them
+        # 'coords' must not be detached, otherwise dq/dR is silently zero
+        neigh_lr = self._nlist(self._cutoff_lr, species, coords, cell, pbc)
         # Experimental _molecule_idxs feature
         if molecule_idxs is not None:
             if not (torch.jit.is_scripting() or torch.compiler.is_compiling()):
