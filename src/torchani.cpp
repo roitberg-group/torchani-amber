@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <ATen/Context.h>
@@ -35,10 +36,8 @@ struct RetainedGraph {
     torch::Tensor coords;
     torch::Tensor energy;
     torch::Tensor atomic_charges;
-    bool retained = false;
 };
-constexpr int NUM_RETAINED_GRAPHS = 8;
-RetainedGraph retained_graphs[NUM_RETAINED_GRAPHS];
+std::unordered_map<int, RetainedGraph> retained_graphs;
 int retained_slot = 0;
 // This factor should come straight from torchani.units and be consistent with ASE
 double HARTREE_TO_KCALMOL = 627.5094738898777;
@@ -825,11 +824,7 @@ void torchani_energy_atomic_charges_retain(
     // original tensor (and its graph) for the backward pass
     torch::Tensor charges_copy = atomic_charges;
     populateAtomicCharges(charges_copy, atomic_charges_buf, num_atoms);
-    RetainedGraph& g = retained_graphs[retained_slot];
-    g.coords = coords;
-    g.energy = energy;
-    g.atomic_charges = atomic_charges;
-    g.retained = true;
+    retained_graphs[retained_slot] = RetainedGraph{coords, energy, atomic_charges};
 }
 
 void torchani_energy_atomic_charges_vjp(
@@ -839,13 +834,14 @@ void torchani_energy_atomic_charges_vjp(
     double forces_buf[][3]
 ) {
     exitIfNotInitialized(global_config, "torchani_energy_atomic_charges_vjp");
-    RetainedGraph& g = retained_graphs[retained_slot];
-    if (not g.retained) {
+    auto it = retained_graphs.find(retained_slot);
+    if (it == retained_graphs.end()) {
         std::cerr << "ERROR (libtorchani)\n"
                   << "torchani_energy_atomic_charges_vjp must follow a call to"
                   << " torchani_energy_atomic_charges_retain" << std::endl;
         std::exit(2);
     }
+    const RetainedGraph& g = it->second;
     torch::Tensor weights =
         tensor_utils::dblBufToTensor(global_config, charge_weights_buf, {1, num_atoms});
     std::vector<torch::Tensor> output_vec = {
@@ -865,16 +861,10 @@ void torchani_energy_atomic_charges_vjp(
             forces_buf[atom][c] = forces_a[0][atom][c];
         }
     }
-    g = RetainedGraph();
+    retained_graphs.erase(it);
 }
 
 void torchani_select_retained_graph(int slot) {
-    if (slot < 0 or slot >= NUM_RETAINED_GRAPHS) {
-        std::cerr << "ERROR (libtorchani)\n"
-                  << "torchani_select_retained_graph: slot must be 0 to "
-                  << NUM_RETAINED_GRAPHS - 1 << std::endl;
-        std::exit(2);
-    }
     retained_slot = slot;
 }
 

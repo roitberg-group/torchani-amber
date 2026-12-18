@@ -96,7 +96,7 @@ void torchani_energy_atomic_charges_vjp(
     double forces[][3]  // Shape (num_atoms, 3)
 );
 
-// Select the slot (0 to 7, default 0) of the graph that the next
+// Select the slot (any integer, default 0) of the graph that the next
 // torchani_energy_atomic_charges_retain keeps and the next
 // torchani_energy_atomic_charges_vjp uses, so that several graphs can be kept
 // at once (e.g. one per ligand copy of an alchemical calculation, each with its
