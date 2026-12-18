@@ -34,6 +34,10 @@ except (ImportError, OSError):
     warnings.warn("Disabling AimNet2 tests. Install aimnet2calc for testing AimNet2")
 
 
+# Weights of ANImbis-q±1 (seed 0)
+ANIMBIS_QPM1_PATH = Path(__file__).resolve().parent / "animbis_qpm1_0.raw.pt"
+
+
 @dataclasses.dataclass
 class AimNetArgs:
     method_lr: str
@@ -358,6 +362,140 @@ class AimNet2Mbis(AimNet2Wrapper):
         return SpeciesEnergiesAtomicCharges(species, energies, atomic_charges)
 
 
+# Single ANImbis network, with dummy energies, and with uninitialized weights
+# NOTE: Only used by AimNet2MbisQ. This is the same code as in AimNet2Mbis.__init__, but
+# with an ensemble size of 1. It is duplicated on purpose, to leave AimNet2Mbis as it is
+def _build_animbis_charge_model(strategy: str) -> ANIq:
+    asm = Assembler(cls=ANIqAllowNonzeroCharge, periodic_table_index=True)
+    asm.set_symbols(SYMBOLS_2X)
+    asm.set_global_cutoff_fn("cosine")
+    asm.set_aev_computer(radial="ani2x", angular="ani2x", strategy=strategy)
+    asm.set_atomic_networks(ctor="ani2x")
+    asm.set_atomic_networks(
+        cls=_ZeroANINetworks,
+        ctor="default",
+        kwargs={"bias": False, "activation": "gelu"},
+    )
+    asm.set_charge_networks(
+        cls=_ANINetworksDiscardFirstScalar,
+        ctor="ani2x",
+        kwargs={"out_dim": 2, "bias": False, "activation": "gelu"},
+        normalizer=ChargeNormalizer.from_electronegativity_and_hardness(
+            asm.symbols, scale_weights_by_charges_squared=True
+        ),
+    )
+    asm.set_neighborlist("adaptive")
+    asm.set_zeros_as_self_energies()  # Dummy energies
+    return tp.cast(ANIq, asm.assemble(1))
+
+
+class ChargeEmbedding(Module):
+    r"""Molecular features, as a continuous function of the net charge (Q, Q / N)"""
+
+    def __init__(self, hidden_dim: int = 32, out_dim: int = 16) -> None:
+        super().__init__()
+        self.net = torch.nn.Sequential(
+            torch.nn.Linear(2, hidden_dim),
+            torch.nn.GELU(),
+            torch.nn.Linear(hidden_dim, out_dim),
+        )
+        self.out_dim = out_dim
+
+    def forward(self, charge: Tensor, atoms_num: Tensor) -> Tensor:
+        # Input shapes (C,), output shape (C, out_dim)
+        return self.net(torch.stack((charge, charge / atoms_num), dim=-1))
+
+
+class AimNet2MbisQ(AimNet2Wrapper):
+    r"""AimNet2 energies, and MBIS charges from ANImbis-q±1
+
+    ANImbis-q±1 is ANImbis conditioned on the net charge: an embedding of (Q, Q / N) is
+    concatenated to the AEV of each atom. It is fine-tuned on anions and cations (Q = -1
+    and Q = +1, up to 14 atoms). All inputs and outputs are the same as `AimNet2Mbis`.
+    """
+
+    def __init__(
+        self,
+        model: Module,
+        method_lr: str | None = None,
+        cutoff_lr: float | None = None,
+        dsf_alpha: float | None = None,
+        output_hartree: bool = True,
+        strategy: str = "pyaev",
+        charge_state_dict_path: Path | str = ANIMBIS_QPM1_PATH,
+    ) -> None:
+        super().__init__(model, method_lr, cutoff_lr, dsf_alpha, output_hartree)
+        animbis = _build_animbis_charge_model(strategy)
+        nnp = animbis.potentials["nnp"]
+        embedding = ChargeEmbedding()
+        for network in nnp.charge_networks.atomics.values():
+            first = network.layers[0]
+            network.layers[0] = torch.nn.Linear(
+                first.in_features + embedding.out_dim,
+                first.out_features,
+                bias=first.bias is not None,
+            )
+        self._species_converter = animbis.species_converter
+        self._aev_computer = nnp.aev_computer
+        self._charge_networks = nnp.charge_networks
+        self._charge_normalizer = nnp.charge_normalizer
+        self._charge_embedding = embedding
+        self._charge_cutoff = float(animbis.cutoff)
+
+        state_dict = torch.load(
+            charge_state_dict_path, map_location="cpu", weights_only=True
+        )
+        for prefix, module in (
+            ("aev_computer.", self._aev_computer),
+            ("charge_networks.", self._charge_networks),
+            ("embedding.", self._charge_embedding),
+        ):
+            module.load_state_dict(
+                {
+                    k.removeprefix(prefix): v
+                    for k, v in state_dict.items()
+                    if k.startswith(prefix)
+                }
+            )
+
+    def forward(
+        self,
+        species_coords: tuple[Tensor, Tensor],
+        cell: Tensor | None = None,
+        pbc: Tensor | None = None,
+        charge: Tensor | None = None,
+        atomic: bool = False,
+        ensemble_values: bool = False,
+        _molecule_idxs: Tensor | None = None,
+    ) -> SpeciesEnergiesAtomicCharges:
+        species, coords = species_coords
+        neighbors_lr = self._calc_neighbors(species, coords, cell, pbc, _molecule_idxs)
+        species, energies, _ = self._run_aimnet_forward(
+            species,
+            coords,
+            neighbors_lr,
+            cell,
+            pbc,
+            charge,
+            atomic,
+            ensemble_values,
+        )
+        if charge is None:
+            charge = coords.new_zeros(coords.size(0))
+        charge = charge.to(coords.dtype)
+
+        elem_idxs = self._species_converter(species, nop=False)
+        neighbors = discard_outside_cutoff(neighbors_lr, self._charge_cutoff)
+        aevs = self._aev_computer.compute_from_neighbors(elem_idxs, coords, neighbors)
+        features = self._charge_embedding(charge, (elem_idxs != -1).sum(dim=-1))
+        features = features.unsqueeze(1).expand(-1, aevs.shape[1], -1)
+        raw_charges = self._charge_networks(
+            elem_idxs, torch.cat((aevs, features), dim=-1), atomic=True
+        )
+        atomic_charges = self._charge_normalizer(elem_idxs, raw_charges, charge)
+        return SpeciesEnergiesAtomicCharges(species, energies, atomic_charges)
+
+
 # Utility function useful for debugging and comparing with the input of AimNet
 def sort_model_inputs(inputs: dict[str, Tensor]) -> dict[str, Tensor]:
     if "shifts" not in inputs:
@@ -375,6 +513,99 @@ def sort_model_inputs(inputs: dict[str, Tensor]) -> dict[str, Tensor]:
         inputs[f"nb_pad_mask{suffix}"] = torch.gather(mask, dim=1, index=sort_idxs)
         inputs[f"shifts{suffix}"] = torch.gather(shifts, dim=1, index=sort_shift_idxs)
     return dict(sorted(inputs.items()))
+
+
+# (charge, atomic numbers, coords)
+_ION_INPUTS: tuple[tuple[int, list[int], list[list[float]]], ...] = (
+    (  # Acetate
+        -1,
+        [6, 6, 8, 8, 1, 1, 1],
+        [
+            [0.0, 0.0, 0.0],
+            [1.54, 0.0, 0.0],
+            [2.13, 1.10, 0.0],
+            [2.13, -1.10, 0.0],
+            [-0.38, 1.02, 0.0],
+            [-0.38, -0.51, 0.89],
+            [-0.38, -0.51, -0.89],
+        ],
+    ),
+    (  # Methylammonium
+        1,
+        [6, 7, 1, 1, 1, 1, 1, 1],
+        [
+            [0.0, 0.0, 0.0],
+            [1.50, 0.0, 0.0],
+            [-0.36, 1.03, 0.0],
+            [-0.36, -0.51, 0.89],
+            [-0.36, -0.51, -0.89],
+            [1.84, -0.97, 0.0],
+            [1.84, 0.48, 0.84],
+            [1.84, 0.48, -0.84],
+        ],
+    ),
+)
+# Calculated with the code used to train ANImbis-q±1 (float64)
+_ANIMBIS_QPM1_EXPECT_CHARGES = (
+    (
+        -0.554864,
+        0.821008,
+        -0.793827,
+        -0.798670,
+        0.107373,
+        0.109490,
+        0.109490,
+    ),
+    (
+        -0.217541,
+        -0.587593,
+        0.174553,
+        0.175325,
+        0.175325,
+        0.426124,
+        0.426903,
+        0.426903,
+    ),
+)
+
+
+# The charges must add up to the net charge, and must be differentiable wrt the coords.
+# If dq/dR is missing from the graph the ML/MM forces are wrong, but nothing fails
+def _check_charges_of_ions(model: Module, step: float = 1e-2) -> None:
+    for net_charge, znums, xyz in _ION_INPUTS:
+        species = torch.tensor([znums])
+        coords = torch.tensor([xyz], requires_grad=True)
+        charge = torch.tensor([net_charge])
+        # Arbitrary weights, since the gradient of the sum of the charges is zero
+        weights = torch.linspace(-1.0, 1.0, len(znums))
+
+        charges = model((species, coords), charge=charge).atomic_charges
+        torch.testing.assert_close(charges.sum(-1), charge.float())
+        grad = torch.autograd.grad((charges * weights).sum(), coords)[0]
+        expect_grad = torch.zeros_like(grad)
+        with torch.no_grad():
+            for atom in range(len(znums)):
+                for c in range(3):
+                    delta = torch.zeros_like(coords)
+                    delta[0, atom, c] = step
+                    plus = model((species, coords + delta), charge=charge)
+                    minus = model((species, coords - delta), charge=charge)
+                    diff = plus.atomic_charges - minus.atomic_charges
+                    expect_grad[0, atom, c] = (diff * weights).sum() / (2 * step)
+        torch.testing.assert_close(grad, expect_grad, rtol=0.0, atol=2e-3)
+
+
+def _check_animbis_qpm1_charges(model: Module) -> None:
+    for (net_charge, znums, xyz), expect in zip(
+        _ION_INPUTS, _ANIMBIS_QPM1_EXPECT_CHARGES
+    ):
+        out = model(
+            (torch.tensor([znums]), torch.tensor([xyz])),
+            charge=torch.tensor([net_charge]),
+        )
+        torch.testing.assert_close(
+            out.atomic_charges, torch.tensor([expect]), rtol=0.0, atol=1e-5
+        )
 
 
 def generate_aimnet2_wrapper():
@@ -439,6 +670,12 @@ def generate_aimnet2_wrapper():
             model_mbis = AimNet2Mbis.from_jit_file(
                 path, device=device, **asdict(kwargs)
             )
+            model_mbisq = AimNet2MbisQ.from_jit_file(
+                path, device=device, **asdict(kwargs)
+            )
+            for m_ in (model_mbis, model_mbisq):
+                _check_charges_of_ions(m_)
+            _check_animbis_qpm1_charges(model_mbisq)
             if kwargs.method_lr == "simple":
                 out = model((atomic_nums, coords))
                 out_mbis = model_mbis((atomic_nums, coords))
@@ -505,4 +742,8 @@ def generate_aimnet2_wrapper():
             torch.jit.save(
                 torch.jit.script(model_mbis),
                 out_dir / f"aimnet2-{lot}-mbis-{kwargs.suffix}.pt",
+            )
+            torch.jit.save(
+                torch.jit.script(model_mbisq),
+                out_dir / f"aimnet2-{lot}-mbisq-{kwargs.suffix}.pt",
             )

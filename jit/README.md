@@ -16,4 +16,7 @@ The AIMNet2 models (`aimnet2/aimnet2-*.pt`) are generated from the bundled weigh
 (`aimnet2_*_0.raw.pt`) by `python jit.py --aimnet2`, which the CMake build runs
 when `TORCHANI_JIT_COMPILE_AIMNET2` is `ON` (the default); it needs `ase`.
 
+The `aimnet2/aimnet2-*-mbisq-*.pt` models are AIMNet2 with the charges of ANImbis-q±1,
+whose weights are bundled in `animbis_qpm1_0.raw.pt` (seed 0, CC BY 4.0).
+
 If you want to add a custom model you can add it here with the name `custom.pt`
